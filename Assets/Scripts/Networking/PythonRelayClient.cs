@@ -25,13 +25,15 @@ public class PythonRelayClient : MonoBehaviour
     {
         public bool active;
         public float[] p, r;
-        public bool chasing;
+        public bool chasing, alerting;
     }
+    [Serializable] public class PoliceTrapState { public int id; public float[] p; }
     [Serializable] public class Snapshot
     {
         public int tick; public float time; public string phase;
         public DriverState driver; public HackerState hacker; public HackState hack;
         public bool[] hacked; public bool[] doors; public TrapState[] traps; public PoliceState[] police;
+        public PoliceTrapState[] police_traps;
     }
 
     public enum Role { Driver, Hacker }
@@ -209,18 +211,29 @@ public class PythonRelayClient : MonoBehaviour
     public void SendPoliceState(EscapePoliceStationGenerator generator)
     {
         if (generator == null) return;
-        var json = new StringBuilder(512);
+        var json = new StringBuilder(1024);
         json.Append("{\"t\":\"police_state\",\"police\":[");
         for (int id = 0; id < 4; id++)
         {
             if (id > 0) json.Append(',');
             bool available = generator.TryGetPoliceNetworkState(id, out bool active, out Vector3 position,
-                out Quaternion rotation, out bool chasing);
+                out Quaternion rotation, out bool chasing, out bool alerting);
             if (!available) active = false;
             json.Append("{\"active\":").Append(active ? "true" : "false")
                 .Append(",\"p\":").Append(V3(position))
                 .Append(",\"r\":").Append(Q(rotation))
-                .Append(",\"chasing\":").Append(chasing ? "true" : "false").Append('}');
+                .Append(",\"chasing\":").Append(chasing ? "true" : "false")
+                .Append(",\"alerting\":").Append(alerting ? "true" : "false").Append('}');
+        }
+        EscapePoliceStationGenerator.PoliceTrapNetworkState[] traps =
+            new EscapePoliceStationGenerator.PoliceTrapNetworkState[16];
+        int trapCount = generator.GetPoliceTrapNetworkStates(traps);
+        json.Append("],\"police_traps\":[");
+        for (int i = 0; i < trapCount; i++)
+        {
+            if (i > 0) json.Append(',');
+            json.Append("{\"id\":").Append(traps[i].Id)
+                .Append(",\"p\":").Append(V3(traps[i].Position)).Append('}');
         }
         json.Append("]}");
         SendRaw(json.ToString());

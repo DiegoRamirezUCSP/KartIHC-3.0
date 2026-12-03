@@ -178,6 +178,7 @@ public class VoicePowerUpInput : MonoBehaviour
         RegisterCommand(controlsWords, RequestControls);
         RegisterCommand(restartWords, RequestRestart);
         RegisterCommand(openLegendWords, RequestLegendOpen);
+        RegisterCommand(new[] { "ver comandos", "manual de comandos" }, RequestLegendOpen);
         RegisterCommand(previousLegendPageWords, RequestLegendPrevious);
         RegisterCommand(nextLegendPageWords, RequestLegendNext);
         RegisterCommand(closeLegendWords, RequestLegendClose);

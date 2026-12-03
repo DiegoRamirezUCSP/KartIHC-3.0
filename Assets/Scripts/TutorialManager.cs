@@ -16,6 +16,11 @@ namespace KartIHC.Gameplay
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void EnsureTutorialManagerExists()
         {
+            EnsureForCurrentScene();
+        }
+
+        public static void EnsureForCurrentScene()
+        {
             if (FindFirstObjectByType<TutorialManager>() != null || FindFirstObjectByType<GameStateManager>() == null)
             {
                 return;
@@ -63,6 +68,7 @@ namespace KartIHC.Gameplay
         private GUIStyle titleStyle;
         private GUIStyle textStyle;
         private GUIStyle boxStyle;
+        private Texture2D panelBackground;
         private bool stylesReady;
 
         private void Awake()
@@ -111,6 +117,9 @@ namespace KartIHC.Gameplay
 
         private void OnDestroy()
         {
+            if (panelBackground != null)
+                Destroy(panelBackground);
+
             if (gameStateManager != null)
             {
                 gameStateManager.OnTutorialStarted -= StartTutorial;
@@ -128,8 +137,22 @@ namespace KartIHC.Gameplay
             }
         }
 
+        private void Start()
+        {
+            // The mode selector starts tutorials after sceneLoaded. If this
+            // manager was created after that event, it may have missed
+            // OnTutorialStarted; synchronize from the authoritative state.
+            if (gameStateManager != null &&
+                gameStateManager.CurrentState == GameState.Tutorial &&
+                (!active || tutorialId != gameStateManager.CurrentTutorialId))
+            {
+                StartTutorial(gameStateManager.CurrentTutorialId);
+            }
+        }
+
         private void Update()
         {
+            EnsureTutorialIsActive();
             if (!active || completed)
             {
                 return;
@@ -192,6 +215,7 @@ namespace KartIHC.Gameplay
             }
 
             progress = "Esperando accion...";
+            Debug.Log($"[TutorialManager] Tutorial {tutorialId} activo; instrucciones listas para mostrar.");
         }
 
         private void UpdateHackerTutorial()
@@ -367,14 +391,16 @@ namespace KartIHC.Gameplay
 
         private IEnumerator ReturnToMenuAfterDelay()
         {
-            yield return new WaitForSeconds(completionDelay);
-            if (tutorialId == 4)
+            yield return new WaitForSecondsRealtime(completionDelay);
+            Time.timeScale = 1f;
+            EscapeModeMenuSelector menu = EscapeModeMenuSelector.Instance;
+            if (menu != null)
+                menu.ReturnToModeMenu();
+            else
             {
                 EscapeModeNetworkBridge.Stop();
                 SceneManager.LoadScene("ModeMenu", LoadSceneMode.Single);
-                yield break;
             }
-            gameStateManager?.ReturnToMainMenu();
         }
 
         private void ResetFlags()
@@ -399,28 +425,57 @@ namespace KartIHC.Gameplay
 
         private void BuildStyles()
         {
+            // Use Unity's built-in GUI font so the panel does not depend on
+            // imported project font assets.
+            Font readableFont = GUI.skin != null ? GUI.skin.font : null;
+
             titleStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 34,
+                font = readableFont != null ? readableFont : GUI.skin.font,
+                fontSize = Mathf.Clamp(Screen.height / 32, 30, 42),
                 fontStyle = FontStyle.Bold,
                 alignment = TextAnchor.MiddleCenter,
+                wordWrap = true,
                 normal = { textColor = Color.white }
             };
 
             textStyle = new GUIStyle(GUI.skin.label)
             {
-                fontSize = 24,
+                font = readableFont != null ? readableFont : GUI.skin.font,
+                fontSize = Mathf.Clamp(Screen.height / 45, 22, 32),
                 alignment = TextAnchor.MiddleLeft,
                 wordWrap = true,
                 normal = { textColor = Color.white }
             };
 
             boxStyle = new GUIStyle(GUI.skin.box);
+            panelBackground = new Texture2D(1, 1, TextureFormat.RGBA32, false)
+            {
+                name = "TutorialPanelBackground",
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            panelBackground.SetPixel(0, 0, new Color(0.025f, 0.04f, 0.065f, 0.96f));
+            panelBackground.Apply();
+            boxStyle.normal.background = panelBackground;
+            boxStyle.padding = new RectOffset(24, 24, 16, 20);
             stylesReady = true;
+        }
+
+        private void EnsureTutorialIsActive()
+        {
+            if (gameStateManager == null)
+                gameStateManager = FindFirstObjectByType<GameStateManager>();
+
+            if (gameStateManager != null && gameStateManager.CurrentState == GameState.Tutorial &&
+                (!active || tutorialId != gameStateManager.CurrentTutorialId))
+            {
+                StartTutorial(gameStateManager.CurrentTutorialId);
+            }
         }
 
         private void OnGUI()
         {
+            EnsureTutorialIsActive();
             if (!active)
             {
                 DrawStartCommands();
@@ -435,6 +490,7 @@ namespace KartIHC.Gameplay
             float width = Mathf.Min(760f, Screen.width * 0.85f);
             float contentWidth = width - 24f;
             float height = 70f + titleStyle.CalcHeight(new GUIContent(title), contentWidth) + textStyle.CalcHeight(new GUIContent(instruction), contentWidth) + textStyle.CalcHeight(new GUIContent(progress), contentWidth);
+            height = Mathf.Min(height, Screen.height * 0.72f);
             Rect panel = new Rect((Screen.width - width) / 2f, 24f, width, height);
 
             GUILayout.BeginArea(panel, boxStyle);

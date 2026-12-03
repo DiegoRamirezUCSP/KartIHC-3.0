@@ -10,7 +10,7 @@ public sealed class EscapeModeMenuSelector : MonoBehaviour
     private const string CareerSceneName = "SampleScene";
     private const string EscapeSceneName = "EscapeCourse";
 
-    private enum MenuPage { Modes, Commands, EscapeRoles, Waiting }
+    private enum MenuPage { Modes, Tutorials, Commands, EscapeRoles, Waiting }
     private const int CommandGuidePageCount = 4;
 
     private static EscapeModeMenuSelector instance;
@@ -168,6 +168,11 @@ public sealed class EscapeModeMenuSelector : MonoBehaviour
     private void HandleLegendOpenVoice()
     {
         if (SceneManager.GetActiveScene().name != ModeMenuSceneName) return;
+        OpenCommandGuide();
+    }
+
+    private void OpenCommandGuide()
+    {
         if (page == MenuPage.Commands) return;
         pageBeforeLegend = page;
         page = MenuPage.Commands;
@@ -404,9 +409,21 @@ public sealed class EscapeModeMenuSelector : MonoBehaviour
 
     private System.Collections.IEnumerator BeginSelectedCareerMode()
     {
-        // Wait for the newly loaded scene's GameStateManager.Start().
-        yield return null;
+        // Wait for the new scene's manager to apply its initial menu state
+        // before switching to the selected tutorial or race.
         stateManager = FindFirstObjectByType<GameStateManager>();
+        while (stateManager == null || !stateManager.IsInitialized)
+        {
+            yield return null;
+            stateManager = FindFirstObjectByType<GameStateManager>();
+        }
+
+        // ModeMenu is the first scene and has no GameStateManager, so the
+        // AfterSceneLoad bootstrap cannot create tutorial HUD helpers there.
+        // Ensure them now, after loading a gameplay scene and before any
+        // BeginTutorial call so TutorialManager receives its start event.
+        TutorialManager.EnsureForCurrentScene();
+        TutorialHudLayout.EnsureForCurrentScene();
         uiController = FindFirstObjectByType<UIController>();
         if (soloEscapeAfterSceneLoad)
         {
@@ -431,7 +448,10 @@ public sealed class EscapeModeMenuSelector : MonoBehaviour
             stateManager?.BeginTutorial(4);
         }
         else if (tutorialAfterSceneLoad > 0)
-            stateManager?.BeginTutorial(tutorialAfterSceneLoad);
+        {
+            stateManager.BeginTutorial(tutorialAfterSceneLoad);
+            Debug.Log($"[ModeMenu] Tutorial {tutorialAfterSceneLoad} iniciado en {SceneManager.GetActiveScene().name}.");
+        }
         else if (startRaceAfterSceneLoad)
             stateManager?.BeginPlaying();
 
@@ -501,14 +521,17 @@ public sealed class EscapeModeMenuSelector : MonoBehaviour
         Rect panel = new Rect((Screen.width - width) * 0.5f, (Screen.height - height) * 0.5f, width, height);
         GUILayout.BeginArea(panel, GUIContent.none, panelStyle);
         GUILayout.Space(24f);
-        GUILayout.Label(page == MenuPage.Commands ? "LEYENDA DE COMANDOS" : "KART IHC", titleStyle);
+        GUILayout.Label(page == MenuPage.Commands ? "LEYENDA DE COMANDOS" : page == MenuPage.Tutorials ? "TUTORIALES" : "KART IHC", titleStyle);
         GUILayout.Space(8f);
         float reservedHeight = page == MenuPage.Commands ? 188f : page == MenuPage.Modes ? 132f : 112f;
         menuScroll = GUILayout.BeginScrollView(menuScroll, GUILayout.Width(width - 56f), GUILayout.Height(height - reservedHeight));
 
         if (page == MenuPage.Modes)
         {
-            GUILayout.Label("Di «abrir leyenda» o pulsa L para consultar los comandos. En Escape puedes usar Internet (Relay) o la misma Wi-Fi (Python).", bodyStyle);
+            GUILayout.Label("Di «ver comandos», «manual de comandos» o «abrir leyenda»; también puedes pulsar L. En Escape puedes usar Internet (Relay) o la misma Wi-Fi (Python).", bodyStyle);
+            GUILayout.Space(8f);
+            if (GUILayout.Button("MANUAL DE COMANDOS · ver instrucciones", buttonStyle, GUILayout.Height(48f)))
+                OpenCommandGuide();
             GUILayout.Space(18f);
             if (GUILayout.Button("CARRERA", buttonStyle, GUILayout.Height(64f)))
                 StartCareerMode();
@@ -522,16 +545,26 @@ public sealed class EscapeModeMenuSelector : MonoBehaviour
             if (GUILayout.Button("PRUEBA HACKER", buttonStyle, GUILayout.Height(48f)))
                 HandleHackerPracticeVoice();
             GUILayout.Space(8f);
-            GUILayout.Label("TUTORIALES · di «tutorial uno», «tutorial dos», «tutorial tres» o «tutorial hacker»", bodyStyle);
-            string[] tutorialLabels = { "PIERNAS", "MANDO", "COMANDOS", "HACKER" };
-            GUILayout.BeginHorizontal();
-            for (int i = 0; i < tutorialLabels.Length; i++)
-                if (GUILayout.Button(tutorialLabels[i], buttonStyle, GUILayout.Height(42f))) HandleTutorialVoice(i + 1);
-            GUILayout.EndHorizontal();
+            if (GUILayout.Button("TUTORIALES · ver instrucciones", buttonStyle, GUILayout.Height(48f)))
+            {
+                page = MenuPage.Tutorials;
+                menuScroll = Vector2.zero;
+            }
             GUILayout.Label("Di «escape solo» para probar patrullas y salida. Los controles de pantalla son respaldo.", bodyStyle);
             GUILayout.Space(12f);
             if (GUILayout.Button("SALIR DEL JUEGO", buttonStyle, GUILayout.Height(44f)))
                 Application.Quit();
+        }
+        else if (page == MenuPage.Tutorials)
+        {
+            GUILayout.Label("Elige un tutorial. Durante la práctica verás los pasos y el progreso en pantalla.", bodyStyle);
+            GUILayout.Space(16f);
+            if (GUILayout.Button("1 · PIERNAS — acelerar y frenar", buttonStyle, GUILayout.Height(56f))) HandleTutorialVoice(1);
+            if (GUILayout.Button("2 · MANDO — girar", buttonStyle, GUILayout.Height(56f))) HandleTutorialVoice(2);
+            if (GUILayout.Button("3 · COMANDOS — voz y potenciadores", buttonStyle, GUILayout.Height(56f))) HandleTutorialVoice(3);
+            if (GUILayout.Button("4 · HACKER — controles del dron", buttonStyle, GUILayout.Height(56f))) HandleTutorialVoice(4);
+            GUILayout.Space(16f);
+            if (GUILayout.Button("VOLVER", buttonStyle, GUILayout.Height(44f))) page = MenuPage.Modes;
         }
         else if (page == MenuPage.Commands)
         {

@@ -182,8 +182,24 @@ public sealed class PythonEscapeModeBridge : MonoBehaviour
                     ? new Vector3(state.p[0], state.p[1], state.p[2]) : Vector3.zero;
                 Quaternion rotation = state.r != null && state.r.Length >= 4
                     ? new Quaternion(state.r[0], state.r[1], state.r[2], state.r[3]) : Quaternion.identity;
-                generator?.ApplyRemotePoliceNetworkState(i, state.active, position, rotation, state.chasing);
+                generator?.ApplyRemotePoliceNetworkState(i, state.active, position, rotation, state.chasing, state.alerting);
             }
+        }
+
+        if (!driverRole && snapshot.police_traps != null)
+        {
+            int count = Mathf.Min(16, snapshot.police_traps.Length);
+            EscapePoliceStationGenerator.PoliceTrapNetworkState[] policeTraps =
+                new EscapePoliceStationGenerator.PoliceTrapNetworkState[count];
+            int validCount = 0;
+            for (int i = 0; i < count; i++)
+            {
+                PythonRelayClient.PoliceTrapState state = snapshot.police_traps[i];
+                if (state == null || state.p == null || state.p.Length < 3) continue;
+                Vector3 position = new Vector3(state.p[0], state.p[1], state.p[2]);
+                policeTraps[validCount++] = new EscapePoliceStationGenerator.PoliceTrapNetworkState(state.id, position);
+            }
+            EscapePoliceStationGenerator.Instance?.ApplyRemotePoliceTrapNetworkStates(policeTraps, validCount);
         }
 
         if (snapshot.doors != null)

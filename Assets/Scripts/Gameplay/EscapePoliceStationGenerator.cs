@@ -6,23 +6,37 @@ using UnityEngine;
 /// <summary>Builds the police station and four patrols for Escape. Gameplay effects are host-authoritative.</summary>
 public sealed class EscapePoliceStationGenerator : MonoBehaviour
 {
+    public struct PoliceTrapNetworkState
+    {
+        public int Id;
+        public Vector3 Position;
+
+        public PoliceTrapNetworkState(int id, Vector3 position)
+        {
+            Id = id;
+            Position = position;
+        }
+    }
+
     private const int PatrolCount = 4;
+    private const int MaxNetworkPoliceTraps = 16;
     private const float ChaseDuration = 15f;
+    private const float AlertDuration = 1.5f;
     private const float TrapInterval = 15f;
     private const float RespawnDelay = 20f;
     private const float SpawnInterval = 10f;   // 1 patrulla al inicio y +1 cada 10 s hasta PatrolCount
     private const int MaxChasing = 2;
     private const float PatrolSpeed = 7f;
-    private const float ChaseSpeed = KartIHC.Gameplay.EscapePoliceLanes.ChaseSpeed; // ~85 % del kart
+    private const float ChaseSpeed = KartIHC.Gameplay.EscapePoliceLanes.ChaseSpeed; // ~72 % de la velocidad estimada del kart
     private const float OutsidePatrolRadius = 36f;
     private const float OuterBarrierRadius = 33.5f;
     private const float DoorRouteReachDistance = 1.8f;
     private const string AuthoredStationName = "City_PoliceStation";
     private static EscapePoliceStationGenerator instance;
 
-    [SerializeField, Tooltip("Distancia máxima a la que una patrulla detecta el kart.")] private float visionRange = 38f;
-    [SerializeField, Range(30f, 160f), Tooltip("Apertura total del cono frontal. Reducirla aumenta el punto ciego; aumentarla lo reduce.")]
-    private float visionAngle = 100f;
+    [SerializeField, Range(15f, 60f), Tooltip("Distancia máxima a la que una patrulla detecta el kart.")] private float visionRange = 26f;
+    [SerializeField, Range(30f, 120f), Tooltip("Apertura total del cono frontal.")]
+    private float visionAngle = 75f;
     [SerializeField, Range(20f, 31f)] private float patrolRoadRadius = 25.5f;
     private readonly List<EscapePoliceCar> patrols = new List<EscapePoliceCar>();
     private readonly float[] respawnAt = new float[PatrolCount];
@@ -36,12 +50,17 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
     private readonly Vector3[] remotePolicePositions = new Vector3[PatrolCount];
     private readonly Quaternion[] remotePoliceRotations = new Quaternion[PatrolCount];
     private readonly bool[] remotePoliceChasing = new bool[PatrolCount];
+    private readonly bool[] remotePoliceAlerting = new bool[PatrolCount];
     private readonly bool[] hasRemotePoliceState = new bool[PatrolCount];
     private readonly List<EscapePoliceTrap> traps = new List<EscapePoliceTrap>();
+    private readonly Dictionary<int, EscapePoliceTrap> remotePoliceTraps = new Dictionary<int, EscapePoliceTrap>();
+    private readonly HashSet<int> remotePoliceTrapIds = new HashSet<int>();
+    private readonly List<int> expiredRemotePoliceTrapIds = new List<int>();
     private KartController kart;
     private EscapeModeNetworkBridge session;
     private bool authoritative;
     private bool soloRules;
+    private int nextPoliceTrapId = 1;
     private Vector3[] stationSpawns;
     private readonly HashSet<GameObject> openedBarriers = new HashSet<GameObject>();
     private readonly List<EscapeFinishZone> openedFinishZones = new List<EscapeFinishZone>();
@@ -112,14 +131,29 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
         bool visible = CanSeeKart(police);
         if (visible)
         {
-            if (police.IsChasing || CountChasing() < MaxChasing)
+            if (police.IsChasing)
                 police.BeginOrRefreshChase(ChaseDuration);
+            else if (police.IsAlerting || CountChasing() + CountAlerting() < MaxChasing)
+            {
+                if (!police.IsAlerting)
+                {
+                    police.BeginAlert(AlertDuration);
+                    PublishMessage("Una patrulla te detectó · tienes un momento para reaccionar.");
+                }
+                else if (police.AlertReady)
+                {
+                    police.BeginOrRefreshChase(ChaseDuration);
+                    PublishMessage("¡Una patrulla inició la persecución!");
+                }
+            }
             else
-                police.StopChase();
+                police.CancelAlert();
         }
-        else if (police.IsChasing && Time.time >= police.ChaseUntil)
+        else
         {
-            police.StopChase();
+            police.CancelAlert();
+            if (police.IsChasing && Time.time >= police.ChaseUntil)
+                police.StopChase();
         }
 
         police.SelectPatrolRing(IsOutsideOuterBarrier(police.transform.position));
@@ -147,6 +181,26 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
         destination.y = police.transform.position.y;
         if (!followingDoor && !followingLane && Vector3.SqrMagnitude(destination - police.transform.position) < 1.6f * 1.6f)
             police.AdvanceWaypoint();
+
+        // Apply obstacle checks to every movement mode, including route duty
+        // and chase destinations. If the direct segment is blocked, try a
+        // nearby patrol waypoint; if none is clear, stop instead of phasing
+        // through a wall.
+        if (IsPathBlocked(police, destination))
+        {
+            if (TryFindClearRouteWaypoint(police, out int detourWaypoint))
+            {
+                police.SetWaypointIndex(detourWaypoint);
+                destination = police.Route[detourWaypoint];
+                followingLane = false;
+                followingDoor = false;
+            }
+            else
+            {
+                return;
+            }
+        }
+
         if (!police.IsChasing && police.ShouldDropTrap) DropPoliceTrap(police);
 
         float speed = followingLane ? laneSpeed : police.IsChasing ? ChaseSpeed : PatrolSpeed;
@@ -162,8 +216,6 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
         policeBody.position = police.transform.position;
         policeBody.rotation = police.transform.rotation;
 
-        if (authoritative && (kart.transform.position - police.transform.position).sqrMagnitude < 2.6f * 2.6f)
-            HandlePoliceCollision(police, kart);
     }
 
     private bool CanSeeKart(EscapePoliceCar police)
@@ -189,6 +241,14 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
         int count = 0;
         foreach (EscapePoliceCar police in patrols)
             if (police != null && police.IsChasing) count++;
+        return count;
+    }
+
+    private int CountAlerting()
+    {
+        int count = 0;
+        foreach (EscapePoliceCar police in patrols)
+            if (police != null && police.IsAlerting) count++;
         return count;
     }
 
@@ -438,7 +498,7 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
         float distance = delta.magnitude;
         if (distance < 0.1f) return false;
 
-        int hitCount = Physics.SphereCastNonAlloc(origin, 0.55f, delta / distance, obstructionHits,
+        int hitCount = Physics.SphereCastNonAlloc(origin, 0.45f, delta / distance, obstructionHits,
             distance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
         for (int i = 0; i < hitCount; i++)
         {
@@ -552,12 +612,13 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
     }
 
     public bool TryGetPoliceNetworkState(int id, out bool active, out Vector3 position,
-        out Quaternion rotation, out bool chasing)
+        out Quaternion rotation, out bool chasing, out bool alerting)
     {
         active = false;
         position = Vector3.zero;
         rotation = Quaternion.identity;
         chasing = false;
+        alerting = false;
         if (!authoritative || id < 0 || id >= patrols.Count) return false;
 
         EscapePoliceCar police = patrols[id];
@@ -566,11 +627,12 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
         position = police.transform.position;
         rotation = police.transform.rotation;
         chasing = police.IsChasing;
+        alerting = police.IsAlerting;
         return true;
     }
 
     public void ApplyRemotePoliceNetworkState(int id, bool active, Vector3 position,
-        Quaternion rotation, bool chasing)
+        Quaternion rotation, bool chasing, bool alerting)
     {
         if (authoritative || id < 0 || id >= patrols.Count) return;
 
@@ -579,6 +641,7 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
             if (patrols[id] != null) Destroy(patrols[id].gameObject);
             patrols[id] = null;
             hasRemotePoliceState[id] = false;
+            remotePoliceAlerting[id] = false;
             respawnAt[id] = float.PositiveInfinity;
             return;
         }
@@ -588,8 +651,9 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
         remotePolicePositions[id] = position;
         remotePoliceRotations[id] = rotation;
         remotePoliceChasing[id] = chasing;
+        remotePoliceAlerting[id] = alerting;
         hasRemotePoliceState[id] = true;
-        patrols[id].ApplyRemoteChaseState(chasing);
+        patrols[id].ApplyRemoteState(chasing, alerting);
         if (newlySpawned)
             patrols[id].transform.SetPositionAndRotation(position, rotation);
     }
@@ -603,7 +667,57 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
             if (police == null || !hasRemotePoliceState[i]) continue;
             police.transform.position = Vector3.Lerp(police.transform.position, remotePolicePositions[i], blend);
             police.transform.rotation = Quaternion.Slerp(police.transform.rotation, remotePoliceRotations[i], blend);
-            police.ApplyRemoteChaseState(remotePoliceChasing[i]);
+            police.ApplyRemoteState(remotePoliceChasing[i], remotePoliceAlerting[i]);
+        }
+    }
+
+    public int GetPoliceTrapNetworkStates(PoliceTrapNetworkState[] states)
+    {
+        if (!authoritative || states == null) return 0;
+        int count = 0;
+        foreach (EscapePoliceTrap trap in traps)
+        {
+            if (trap == null || trap.IsRemoteVisual || count >= Mathf.Min(states.Length, MaxNetworkPoliceTraps)) continue;
+            states[count++] = new PoliceTrapNetworkState(trap.NetworkId, trap.transform.position);
+        }
+        return count;
+    }
+
+    public void ApplyRemotePoliceTrapNetworkStates(PoliceTrapNetworkState[] states, int count)
+    {
+        if (authoritative) return;
+        remotePoliceTrapIds.Clear();
+        int safeCount = states == null ? 0 : Mathf.Clamp(count, 0, Mathf.Min(states.Length, MaxNetworkPoliceTraps));
+        for (int i = 0; i < safeCount; i++)
+        {
+            PoliceTrapNetworkState state = states[i];
+            remotePoliceTrapIds.Add(state.Id);
+            if (!remotePoliceTraps.TryGetValue(state.Id, out EscapePoliceTrap trap) || trap == null)
+            {
+                GameObject trapObject = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                trapObject.name = $"RemotePoliceTrap_{state.Id}";
+                trapObject.transform.SetParent(transform, true);
+                trapObject.transform.localScale = Vector3.one * 0.65f;
+                Renderer renderer = trapObject.GetComponent<Renderer>();
+                if (renderer != null) renderer.material.color = new Color(0.95f, 0.18f, 0.06f);
+                trap = trapObject.AddComponent<EscapePoliceTrap>();
+                trap.InitializeRemote(state.Id, state.Position);
+                remotePoliceTraps[state.Id] = trap;
+            }
+            else
+            {
+                trap.SetRemotePosition(state.Position);
+            }
+        }
+
+        expiredRemotePoliceTrapIds.Clear();
+        foreach (KeyValuePair<int, EscapePoliceTrap> pair in remotePoliceTraps)
+            if (pair.Value == null || !remotePoliceTrapIds.Contains(pair.Key)) expiredRemotePoliceTrapIds.Add(pair.Key);
+        foreach (int id in expiredRemotePoliceTrapIds)
+        {
+            if (remotePoliceTraps.TryGetValue(id, out EscapePoliceTrap trap) && trap != null)
+                Destroy(trap.gameObject);
+            remotePoliceTraps.Remove(id);
         }
     }
 
@@ -792,7 +906,7 @@ public sealed class EscapePoliceStationGenerator : MonoBehaviour
         body.isKinematic = true;
         body.useGravity = false;
         EscapePoliceTrap trap = trapObject.AddComponent<EscapePoliceTrap>();
-        trap.Initialize(this, 45f);
+        trap.Initialize(this, 45f, nextPoliceTrapId++);
         traps.Add(trap);
         if (traps.Count > 16)
         {

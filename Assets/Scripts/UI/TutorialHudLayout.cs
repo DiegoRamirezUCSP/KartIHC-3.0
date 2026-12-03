@@ -16,6 +16,11 @@ namespace KartIHC.UI
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void EnsureExists()
         {
+            EnsureForCurrentScene();
+        }
+
+        public static void EnsureForCurrentScene()
+        {
             if (FindFirstObjectByType<TutorialHudLayout>() != null || FindFirstObjectByType<GameHUD>() == null)
             {
                 return;

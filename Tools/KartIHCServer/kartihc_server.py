@@ -116,9 +116,10 @@ class Game:
         self.next_trap_id = 1
         self.police_states = [
             {"active": False, "p": [0.0, 0.0, 0.0],
-             "r": [0.0, 0.0, 0.0, 1.0], "chasing": False}
+             "r": [0.0, 0.0, 0.0, 1.0], "chasing": False, "alerting": False}
             for _ in range(4)
         ]
+        self.police_traps = []
 
     @property
     def phase(self) -> str:
@@ -164,6 +165,7 @@ class Game:
             "doors": self.doors,
             "traps": [{"id": i, "p": p} for i, p in self.traps.items()],
             "police": self.police_states,
+            "police_traps": self.police_traps,
         }
 
     def welcome(self, role: str) -> dict:
@@ -244,15 +246,28 @@ class Game:
             item = incoming[index] if index < len(incoming) else None
             if not isinstance(item, dict):
                 states.append({"active": False, "p": [0.0, 0.0, 0.0],
-                               "r": [0.0, 0.0, 0.0, 1.0], "chasing": False})
+                               "r": [0.0, 0.0, 0.0, 1.0], "chasing": False, "alerting": False})
                 continue
             states.append({
                 "active": item.get("active") is True,
                 "p": _vec(item.get("p"), 3) or [0.0, 0.0, 0.0],
                 "r": _vec(item.get("r"), 4) or [0.0, 0.0, 0.0, 1.0],
                 "chasing": item.get("chasing") is True,
+                "alerting": item.get("alerting") is True,
             })
         self.police_states = states
+
+        incoming_traps = msg.get("police_traps", [])
+        police_traps = []
+        if isinstance(incoming_traps, list):
+            for item in incoming_traps[:16]:
+                if not isinstance(item, dict):
+                    continue
+                trap_id = item.get("id")
+                position = _vec(item.get("p"), 3)
+                if isinstance(trap_id, int) and position is not None:
+                    police_traps.append({"id": trap_id, "p": position})
+        self.police_traps = police_traps
         return []
 
     # -- conductor

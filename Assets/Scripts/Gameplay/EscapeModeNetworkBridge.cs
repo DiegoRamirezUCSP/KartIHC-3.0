@@ -640,20 +640,32 @@ public sealed class EscapeModeNetworkBridge : MonoBehaviour
     {
         if (networkManager == null || networkManager.CustomMessagingManager == null) return;
         EscapePoliceStationGenerator generator = EscapePoliceStationGenerator.Instance;
-        using (var writer = new FastBufferWriter(256, Allocator.Temp))
+        using (var writer = new FastBufferWriter(1024, Allocator.Temp))
         {
             for (int id = 0; id < 4; id++)
             {
                 bool active = false;
                 bool chasing = false;
+                bool alerting = false;
                 Vector3 position = Vector3.zero;
                 Quaternion rotation = Quaternion.identity;
                 if (generator != null)
-                    generator.TryGetPoliceNetworkState(id, out active, out position, out rotation, out chasing);
+                    generator.TryGetPoliceNetworkState(id, out active, out position, out rotation, out chasing, out alerting);
                 writer.WriteValueSafe(active);
                 writer.WriteValueSafe(position);
                 writer.WriteValueSafe(rotation);
                 writer.WriteValueSafe(chasing);
+                writer.WriteValueSafe(alerting);
+            }
+
+            EscapePoliceStationGenerator.PoliceTrapNetworkState[] traps =
+                new EscapePoliceStationGenerator.PoliceTrapNetworkState[16];
+            int trapCount = generator != null ? generator.GetPoliceTrapNetworkStates(traps) : 0;
+            writer.WriteValueSafe(trapCount);
+            for (int i = 0; i < trapCount; i++)
+            {
+                writer.WriteValueSafe(traps[i].Id);
+                writer.WriteValueSafe(traps[i].Position);
             }
 
             if (targetClientId.HasValue)
@@ -675,8 +687,21 @@ public sealed class EscapeModeNetworkBridge : MonoBehaviour
             reader.ReadValueSafe(out Vector3 position);
             reader.ReadValueSafe(out Quaternion rotation);
             reader.ReadValueSafe(out bool chasing);
-            generator?.ApplyRemotePoliceNetworkState(id, active, position, rotation, chasing);
+            reader.ReadValueSafe(out bool alerting);
+            generator?.ApplyRemotePoliceNetworkState(id, active, position, rotation, chasing, alerting);
         }
+
+        reader.ReadValueSafe(out int trapCount);
+        trapCount = Mathf.Clamp(trapCount, 0, 16);
+        EscapePoliceStationGenerator.PoliceTrapNetworkState[] traps =
+            new EscapePoliceStationGenerator.PoliceTrapNetworkState[trapCount];
+        for (int i = 0; i < trapCount; i++)
+        {
+            reader.ReadValueSafe(out int id);
+            reader.ReadValueSafe(out Vector3 position);
+            traps[i] = new EscapePoliceStationGenerator.PoliceTrapNetworkState(id, position);
+        }
+        generator?.ApplyRemotePoliceTrapNetworkStates(traps, trapCount);
     }
 
     private void SendDroneState()

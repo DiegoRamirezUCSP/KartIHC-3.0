@@ -80,9 +80,13 @@ namespace KartIHC.Kart
             {
                 HoldStill();
 
-                // Keep gravity so it settles on the ground, but cancel any push (e.g. turbo said in tutorial 3).
-                rb.linearVelocity = new Vector3(0f, Mathf.Min(rb.linearVelocity.y, 0f), 0f);
-                rb.angularVelocity = Vector3.zero;
+                // A remote/hacker kart is kinematic. Unity rejects velocity
+                // writes on it, so zero velocities only on dynamic karts.
+                if (rb != null && !rb.isKinematic)
+                {
+                    rb.linearVelocity = new Vector3(0f, Mathf.Min(rb.linearVelocity.y, 0f), 0f);
+                    rb.angularVelocity = Vector3.zero;
+                }
             }
         }
 

@@ -29,6 +29,7 @@ namespace KartIHC.Gameplay
 
         public GameState CurrentState { get; private set; } = GameState.MainMenu;
         public int CurrentTutorialId { get; private set; }
+        public bool IsInitialized { get; private set; }
 
         /// <summary>True while the pause menu's extra controls panel should be shown.</summary>
         public bool ShowControlsOverlay { get; private set; }
@@ -64,6 +65,7 @@ namespace KartIHC.Gameplay
         private void Start()
         {
             SetState(GameState.MainMenu);
+            IsInitialized = true;
         }
 
         private void OnDestroy()

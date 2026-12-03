@@ -12,13 +12,13 @@ namespace KartIHC.Gameplay
     ///
     /// Toma el control en tres casos:
     /// - Persecución en el anillo: avanza por el carril interior (r 25.5) en el sentido más corto hacia
-    ///   el kart y, ya cerca, va directa a él. Nunca cruza el centro.
+    ///   el kart. Nunca corta camino por el centro.
     /// - Servicio en la ruta: con el kart en la ruta, hasta MaxRoutePatrols patrullas (las que persiguen
     ///   primero) entran por la salida norte y avanzan por la ruta hacia el kart.
     /// - Regreso: al terminar el servicio vuelven por la ruta al anillo y retoman su recorrido en el
     ///   punto más cercano.
     /// Ante una barrera o puerta cerrada se detienen StopBeforeGate metros antes; solo una patrulla por
-    /// obstáculo (las demás dejan el servicio). Se mueven sin física, como siempre: no hay red nueva.
+    /// obstáculo (las demás dejan el servicio). La colisión de obstáculos la valida el generador.
     /// </summary>
     public static class EscapePoliceLanes
     {
@@ -26,18 +26,16 @@ namespace KartIHC.Gameplay
         /// <summary>Velocidad máxima del kart sin turbo (m/s). Estimada: 16–20 m/s (par 2×1500 N·m, radio 0.62 m,
         /// 800 kg, amortiguamiento 0.3). Mídela en juego: la consola muestra "[EscapePolice] Velocidad máxima…".</summary>
         public const float KartReferenceSpeed = 18f;
-        public const float ChaseSpeedFactor = 0.85f;
+        public const float ChaseSpeedFactor = 0.72f;
         public const float ChaseSpeed = KartReferenceSpeed * ChaseSpeedFactor; // la usa también EscapePoliceStationGenerator
         /// <summary>Factor de persecución en la ruta por la ciudad (dificultad del tramo final), aparte del anillo.</summary>
-        public const float RouteChaseSpeedFactor = 0.95f;
+        public const float RouteChaseSpeedFactor = 0.78f;
         public const float RouteChaseSpeed = KartReferenceSpeed * RouteChaseSpeedFactor;
         public const float RoutePatrolSpeed = 7f;      // como PatrolSpeed de las patrullas normales
         public const int MaxRoutePatrols = 2;
         public const float InnerLaneRadius = 25.5f;    // carril interior de las patrullas (patrolRoadRadius)
         public const float OuterBarrierRadius = 33.5f; // como EscapePoliceStationGenerator
         public const float LaneStepDegrees = 8f;
-        public const float DirectApproachDegrees = 10f; // en el anillo, más cerca que esto va directa al kart
-        public const float DirectApproachMeters = 8f;   // en la ruta, ídem
         public const float RouteStepMeters = 5f;
         public const float StopBeforeGate = 4f;         // metros antes de barrera/puerta cerrada (ruta)
         public const float StopBeforeRingDoorDegrees = 8f;
@@ -104,7 +102,7 @@ namespace KartIHC.Gameplay
                 speed = police.IsChasing ? RouteChaseSpeed : RoutePatrolSpeed;
                 if (policeOnRoute && (dp > 0.5f || policeRadius >= RouteFromRadius))
                 {
-                    if (!AlongRoute(route, police, dp, dk, k, out destination)) return Mode.Returning;
+                    if (!AlongRoute(route, police, dp, dk, out destination)) return Mode.Returning;
                     return Mode.RouteDuty;
                 }
                 // Todavía en el anillo: por el carril interior hasta la salida norte (90°) y hacia la ruta.
@@ -119,7 +117,7 @@ namespace KartIHC.Gameplay
                 speed = RoutePatrolSpeed;
                 if (route != null && policeOnRoute && dp > RingEntryArriveMeters)
                 {
-                    if (!AlongRoute(route, police, dp, 0f, null, out destination)) destination = p; // espera
+                    if (!AlongRoute(route, police, dp, 0f, out destination)) destination = p; // espera
                     return Mode.Returning;
                 }
                 Vector3 entry = PointOnRing(90f, InnerLaneRadius);
@@ -159,7 +157,7 @@ namespace KartIHC.Gameplay
         /// patrulla ya espera en ese obstáculo devuelve false (esta deja el servicio).
         /// </summary>
         private static bool AlongRoute(EscapeRouteDefinition route, EscapePoliceCar police, float dp, float target,
-            Vector3? kartPosition, out Vector3 destination)
+            out Vector3 destination)
         {
             float direction = Mathf.Sign(target - dp);
             float limit = target;
@@ -175,11 +173,6 @@ namespace KartIHC.Gameplay
                 }
             }
 
-            if (kartPosition.HasValue && Mathf.Abs(limit - target) < 0.01f && Mathf.Abs(target - dp) <= DirectApproachMeters)
-            {
-                destination = kartPosition.Value; // mismo tramo de calle: directa al kart
-                return true;
-            }
             float next = dp + direction * Mathf.Min(RouteStepMeters, Mathf.Abs(limit - dp));
             destination = route.PointAt(next);
             return true;
@@ -221,8 +214,6 @@ namespace KartIHC.Gameplay
                 if (Mathf.Sign(limitDelta) != sign) return p;    // ya está pegada a la puerta
             }
 
-            bool sameSector = Mathf.Abs(limitDelta - delta) < 0.01f && Mathf.Abs(delta) <= DirectApproachDegrees;
-            if (sameSector) return k; // cerca y sin puertas cerradas: directa al kart (dentro de la pista)
             float step = sign * Mathf.Min(LaneStepDegrees, Mathf.Abs(limitDelta));
             return PointOnRing(ap + step, InnerLaneRadius);
         }
